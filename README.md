@@ -6,7 +6,11 @@ TUI dashboard for multiple OpenAI Codex / ChatGPT accounts.
 curl -fsSL https://raw.githubusercontent.com/theodorecharles/SlopBucket/main/install.sh | bash && slop
 ```
 
-Arrow keys move. Enter launches. `a` adds an account with device-code login (works on headless boxes). `d` deletes. `s` opens all-time token stats.
+Choose an account with the arrow keys and press Enter. Slop lists saved sessions
+from every account in the current folder, newest first, and skips subagent sessions.
+Press Enter on a session to resume it with the selected account, `n` to start a
+new session, or Esc to return to the accounts. Selecting an archived session
+restores it before resuming.
 
 While the dashboard is open, usage, credits, and banked resets refresh automatically
 every 30 seconds. A slow refresh finishes before another begins.
@@ -24,7 +28,7 @@ Each account shows usage left and its banked reset count. `slop list --quota` an
 | Key / command | What it does |
 | --- | --- |
 | `slop` | open the buckets TUI |
-| Enter | switch to the highlighted account and launch Codex |
+| Enter | choose the highlighted account, then choose a session |
 | `s` | open the all-time token stats page |
 | `a` | add another account (device code) |
 | `d` | delete a saved account |

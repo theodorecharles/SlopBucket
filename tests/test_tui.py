@@ -511,3 +511,51 @@ def test_calendar_view_toggles_and_pages_months_with_arrows(tmp_path, monkeypatc
             assert app.query_one("#buckets").display is True
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("choice", ["resume", "archive", "new", "empty", "error"])
+def test_account_session_picker(refresh_dashboard, monkeypatch, choice):
+    import asyncio
+    from slop.rpc import RpcError
+    from slop.sessions import Session
+    from slop.store import current_name, switch_to
+
+    tui, _ = refresh_dashboard
+    switch_to("alice")
+    monkeypatch.setattr(tui, "iter_quotas", lambda: iter(()))
+
+    def load(cwd):
+        if choice == "error":
+            raise RpcError("list failed")
+        if choice == "empty":
+            return []
+        return [Session("abc", "[first]", 4, False), Session("def", "second", 2, True)]
+
+    monkeypatch.setattr(tui, "list_sessions", load)
+
+    async def scenario():
+        app = tui.SlopApp()
+        async with app.run_test() as pilot:
+            await pilot.press("down", "enter")
+            await wait_until(lambda: isinstance(app.screen, tui.SessionPicker))
+            await pilot.press("escape")
+            assert current_name() == "alice"
+            assert app._selected_name() == "bob"
+            await pilot.press("enter")
+            picker = app.screen
+            assert isinstance(picker, tui.SessionPicker)
+            options = picker.query_one(tui.OptionList)
+            await wait_until(lambda: options.option_count > 0)
+            if choice == "error":
+                assert "list failed" in str(picker.query_one("#session-status").render())
+            if choice == "archive":
+                await pilot.press("down")
+            await pilot.press("n" if choice == "new" else "enter")
+        if choice == "resume":
+            assert app.return_value == ("launch", "bob", ["resume", "abc"])
+        elif choice == "archive":
+            assert app.return_value == ("restore_and_launch", "bob", ["resume", "def"])
+        else:
+            assert app.return_value == ("launch", "bob", [])
+
+    asyncio.run(scenario())

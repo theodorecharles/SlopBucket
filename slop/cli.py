@@ -11,6 +11,7 @@ from slop.codex_update import UpdateCheck, ensure_updated, start_check
 from slop.slop_update import SlopUpdateCheck, ensure_slop_updated, start_slop_check
 from slop.config import config_path, ensure as ensure_config, launch_command, load, save
 from slop.quota import banked_resets_label, fetch_all, fetch_quota, until_label
+from slop.sessions import restore_session
 from slop.store import (
     StoreError,
     current_name,
@@ -256,10 +257,11 @@ def cmd_config(args: argparse.Namespace) -> int:
 def _exec_codex(
     extra: list[str] | None = None,
     *,
+    selected_name: str | None = None,
     update_check: UpdateCheck | None = None,
     slop_update_check: SlopUpdateCheck | None = None,
 ) -> int:
-    selected_name = current_name()
+    selected_name = selected_name or current_name()
     cfg = load()
     cmd = launch_command(cfg, extra)
     binary = shutil.which(cmd[0])
@@ -273,14 +275,12 @@ def _exec_codex(
         binary = shutil.which(cmd[0])
         if binary is None:
             _die(f"cannot find {cmd[0]} after updating")
-    if cfg.launch.auto_update or cfg.launch.auto_update_slop:
-        # Another Slop window may have switched accounts while we updated.
-        # Restore this launch's selection immediately before starting Codex.
-        if selected_name:
-            try:
-                switch_to(selected_name)
-            except StoreError as exc:
-                _die(str(exc))
+    # Another Slop window may have switched accounts during restore or updates.
+    if selected_name:
+        try:
+            switch_to(selected_name)
+        except StoreError as exc:
+            _die(str(exc))
     cmd[0] = binary
     print("launching: " + " ".join(cmd), file=sys.stderr)
     os.execvp(cmd[0], cmd)
@@ -298,7 +298,7 @@ def cmd_launch(args: argparse.Namespace) -> int:
         pass
     elif current_name() is None:
         _die("no active bucket")
-    return _exec_codex(args.codex_args)
+    return _exec_codex(args.codex_args, selected_name=args.name)
 
 
 def cmd_tui(_args: argparse.Namespace) -> int:
@@ -318,12 +318,15 @@ def cmd_tui(_args: argparse.Namespace) -> int:
         if not isinstance(result, tuple) or not result:
             return 0
         action, name, extra = result
-        if action == "launch":
+        if action in {"launch", "restore_and_launch"}:
             try:
                 switch_to(name)
-            except StoreError as exc:
+                if action == "restore_and_launch":
+                    restore_session(extra[1])
+            except (StoreError, RpcError, OSError) as exc:
                 _die(str(exc))
-            return _exec_codex(extra, update_check=update_check, slop_update_check=slop_update_check)
+            return _exec_codex(extra, selected_name=name, update_check=update_check,
+                               slop_update_check=slop_update_check)
         if action not in {"reauth", "add"}:
             return 0
         # The previous app and its workers have shut down. Login owns the

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 import calendar as _calendar
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 
 from rich.text import Text
 from textual import work
@@ -11,10 +13,12 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
 from textual.worker import Worker
-from textual.widgets import Footer, Header, Input, Label, ListItem, ListView, Static
+from textual.widgets import Footer, Header, Input, Label, ListItem, ListView, OptionList, Static
 
 from slop.config import Config, ensure as ensure_config
 from slop.quota import Quota, Window, banked_resets_label, iter_quotas, until_label
+from slop.rpc import RpcError
+from slop.sessions import Session, list_sessions
 from slop.stats import Stats, collect_stats
 from slop.stats import fmt_tokens as _fmt_tokens_big
 from slop.theme import BLUE, FG, GREEN, GROK_NIGHT, GUTTER, MAGENTA, MUTED, ORANGE, RED, YELLOW
@@ -29,7 +33,6 @@ from slop.store import (
     rename,
     save_current,
     suggest_name,
-    switch_to,
     unmanaged_auth_exists,
 )
 
@@ -933,6 +936,77 @@ class StatsScreen(Screen):
         self._render_body()
 
 
+class SessionPicker(ModalScreen):
+    BINDINGS = [
+        Binding("escape", "back", "Back", priority=True),
+        Binding("n", "new", "New session", priority=True),
+    ]
+    DEFAULT_CSS = """
+    SessionPicker { align: center middle; }
+    #session-dialog {
+        width: 94%; height: 90%; padding: 1 2;
+        background: #1c1c1c; border: tall #bb9af7;
+    }
+    #session-list { height: 1fr; }
+    #session-location { color: #a9b1d6; margin-bottom: 1; }
+    """
+
+    def __init__(self, bucket: str) -> None:
+        super().__init__()
+        self.bucket = bucket
+        self.cwd = Path.cwd()
+        self._sessions: list[Session] = []
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="session-dialog"):
+            yield Label(Text(f"Sessions · {self.bucket}", style="bold"))
+            yield Label(Text(str(self.cwd)), id="session-location")
+            yield Static("Loading sessions…", id="session-status")
+            yield OptionList(id="session-list")
+            yield Label("↑/↓  select     Enter  open     n  new session     Esc  back")
+
+    def on_mount(self) -> None:
+        self.query_one(OptionList).focus()
+        self.load_sessions()
+
+    @work
+    async def load_sessions(self) -> None:
+        status = self.query_one("#session-status", Static)
+        try:
+            self._sessions = await asyncio.to_thread(list_sessions, self.cwd)
+        except (RpcError, OSError) as exc:
+            status.update(Text(f"Could not load sessions. {exc}"))
+        else:
+            status.update(f"{len(self._sessions)} saved" if self._sessions
+                          else "No saved sessions in this folder.")
+        options = self.query_one(OptionList)
+        labels = [Text("Start a new session")]
+        for session in self._sessions:
+            date_label = datetime.fromtimestamp(session.updated).strftime("%Y-%m-%d %H:%M")
+            label = Text(f"{date_label}  {session.id[-8:]}  ", style=MUTED,
+                         no_wrap=True, overflow="ellipsis")
+            if session.archived:
+                label.append("[restore & resume] ", style=ORANGE)
+            label.append(session.title, style=FG)
+            labels.append(label)
+        options.add_options(labels)
+        options.highlighted = 1 if self._sessions else 0
+
+    def action_back(self) -> None:
+        self.dismiss()
+
+    def action_new(self) -> None:
+        self.app.exit(("launch", self.bucket, []))
+
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        if event.option_index == 0:
+            self.action_new()
+        else:
+            session = self._sessions[event.option_index - 1]
+            action = "restore_and_launch" if session.archived else "launch"
+            self.app.exit((action, self.bucket, ["resume", session.id]))
+
+
 class SlopApp(App[tuple[str, str, list[str]] | None]):
     TITLE = "slop"
     SUB_TITLE = "buckets"
@@ -1003,7 +1077,7 @@ class SlopApp(App[tuple[str, str, list[str]] | None]):
     }
     """
     BINDINGS = [
-        Binding("enter", "launch", "Launch", show=True),
+        Binding("enter", "launch", "Sessions", show=True),
         Binding("s", "stats", "Stats", show=True),
         Binding("a", "add", "Add", show=True),
         Binding("d", "delete", "Delete", show=True),
@@ -1236,6 +1310,8 @@ class SlopApp(App[tuple[str, str, list[str]] | None]):
         self.action_launch()
 
     def action_refresh(self) -> None:
+        if not self.is_running:
+            return
         # Cancelling a Textual thread worker does not stop its network requests.
         # Let a slow refresh finish before accepting another timer tick or `r`.
         if self._quota_worker is not None and not self._quota_worker.is_finished:
@@ -1253,6 +1329,8 @@ class SlopApp(App[tuple[str, str, list[str]] | None]):
         self.call_from_thread(self._apply_quotas, {}, finished=True)
 
     def _apply_quotas(self, results: dict[str, Quota], *, finished: bool = False) -> None:
+        if not self.is_running:
+            return
         self.quotas.update(results)
         self.loading.difference_update(results)
         if finished:
@@ -1310,14 +1388,8 @@ class SlopApp(App[tuple[str, str, list[str]] | None]):
         if self.view != "buckets" or self._modal_open():
             return
         name = self._selected_name()
-        if not name:
-            return
-        try:
-            switch_to(name)
-        except StoreError as exc:
-            self.notify(str(exc), severity="error")
-            return
-        self.exit(("launch", name, []))
+        if name:
+            self.push_screen(SessionPicker(name))
 
     @work
     async def action_add(self) -> None:

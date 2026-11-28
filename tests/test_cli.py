@@ -136,9 +136,9 @@ def test_list_without_quota_does_not_fetch_usage(quota_accounts, monkeypatch, ca
     assert all(row["quota"] is None for row in payload)
 
 
-@pytest.mark.parametrize("from_dashboard", [True, False])
+@pytest.mark.parametrize("entry", ["picker", "archived", "cli"])
 def test_update_then_launch_preserves_selected_account_and_arguments(
-    tmp_path, monkeypatch, from_dashboard
+    tmp_path, monkeypatch, entry
 ):
     from slop.store import current_name
     from test_store import _auth
@@ -151,7 +151,8 @@ def test_update_then_launch_preserves_selected_account_and_arguments(
     events = []
     check = object()
     binary = str(tmp_path / "codex")
-    extra = ["resume", "--last"]
+    from_dashboard = entry != "cli"
+    extra = ["resume", "12345678-1234-4567-89ab-123456789abc"]
     monkeypatch.setattr(cli.shutil, "which", lambda _: binary)
     monkeypatch.setattr(cli, "start_check", lambda _: events.append("background check") or check)
 
@@ -162,6 +163,11 @@ def test_update_then_launch_preserves_selected_account_and_arguments(
         events.append("update")
         # A second Slop launch can switch accounts while the updater runs.
         cli.switch_to("alice")
+
+    def restore(session_id):
+        assert entry == "archived"
+        assert session_id == extra[1] and current_name() == "bob"
+        events.append("restore")
 
     def launch(path, args):
         assert path == binary
@@ -175,14 +181,18 @@ def test_update_then_launch_preserves_selected_account_and_arguments(
         def run(self):
             assert events == ["background check"]
             events.append("dashboard closed")
-            return "launch", "bob", extra
+            return ("restore_and_launch" if entry == "archived" else "launch"), "bob", extra
 
     monkeypatch.setattr(tui, "SlopApp", App)
+    monkeypatch.setattr(cli, "restore_session", restore)
     monkeypatch.setattr(cli, "ensure_updated", update)
     monkeypatch.setattr(cli.os, "execvp", launch)
     if from_dashboard:
         cli.cmd_tui(SimpleNamespace())
-        assert events == ["background check", "dashboard closed", "update", "launch"]
+        expected = ["background check", "dashboard closed"]
+        if entry == "archived":
+            expected.append("restore")
+        assert events == expected + ["update", "launch"]
     else:
         cli.cmd_launch(SimpleNamespace(name="bob", codex_args=extra))
         assert events == ["update", "launch"]
