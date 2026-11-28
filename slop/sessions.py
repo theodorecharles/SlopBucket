@@ -1,6 +1,7 @@
 """Local Codex conversations available to resume from a working directory."""
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -18,8 +19,9 @@ class Session:
     in_use: bool = False
 
 
-def list_sessions(cwd: Path) -> list[Session]:
+def list_sessions(cwd: Path, *, all_dates: bool = False) -> list[Session]:
     folder = cwd.resolve()
+    cutoff = None if all_dates else int(time.time()) - 7 * 24 * 60 * 60
     sessions: dict[str, Session] = {}
     with CodexRPC(codex_home()) as rpc:
         for archived in (False, True):
@@ -29,13 +31,19 @@ def list_sessions(cwd: Path) -> list[Session]:
                 "modelProviders": [],
                 "sourceKinds": ["cli", "vscode", "exec", "appServer", "unknown"],
                 "sortKey": "updated_at",
+                "sortDirection": "desc",
+                "useStateDbOnly": not all_dates,
                 "archived": archived,
                 "limit": 50,
             }
             cursors = set()
             while True:
                 page = rpc.call("thread/list", params)
+                reached_cutoff = False
                 for thread in page["data"]:
+                    if cutoff is not None and thread["updatedAt"] < cutoff:
+                        reached_cutoff = True
+                        break
                     # Some older servers ignore newer list filters.
                     if Path(thread["cwd"]).resolve() != folder:
                         continue
@@ -48,7 +56,7 @@ def list_sessions(cwd: Path) -> list[Session]:
                         session_in_use(session_id),
                     ))
                 cursor = page.get("nextCursor")
-                if not cursor:
+                if reached_cutoff or not cursor:
                     break
                 if cursor in cursors:
                     raise RpcError("Codex repeated a session list page")

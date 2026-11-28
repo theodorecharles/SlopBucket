@@ -513,7 +513,7 @@ def test_calendar_view_toggles_and_pages_months_with_arrows(tmp_path, monkeypatc
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("choice", ["resume", "archive", "new", "empty", "error"])
+@pytest.mark.parametrize("choice", ["resume", "archive", "older", "new", "empty", "error"])
 def test_account_session_picker(refresh_dashboard, monkeypatch, choice):
     import asyncio
     from slop.rpc import RpcError
@@ -524,12 +524,13 @@ def test_account_session_picker(refresh_dashboard, monkeypatch, choice):
     switch_to("alice")
     monkeypatch.setattr(tui, "iter_quotas", lambda: iter(()))
 
-    def load(cwd):
+    def load(cwd, *, all_dates):
         if choice == "error":
             raise RpcError("list failed")
         if choice == "empty":
             return []
-        return [Session("abc", "[first]", 4, False, in_use=True), Session("def", "second", 2, True)]
+        recent = [Session("abc", "[first]", 4, False, in_use=True), Session("def", "second", 2, True)]
+        return recent + [Session("old", "older", 1, False)] if all_dates else recent
 
     monkeypatch.setattr(tui, "list_sessions", load)
 
@@ -548,6 +549,12 @@ def test_account_session_picker(refresh_dashboard, monkeypatch, choice):
             await wait_until(lambda: options.option_count > 0)
             if choice == "error":
                 assert "list failed" in str(picker.query_one("#session-status").render())
+            if choice == "older":
+                assert "Last 7 days" in str(picker.query_one("#session-status").render())
+                await pilot.press("down", "a")
+                await wait_until(lambda: options.option_count == 4)
+                assert options.highlighted == 2
+                await pilot.press("down")
             if choice == "archive":
                 await pilot.press("down", "up")
                 assert options.render_line(1).text.startswith("▶ [open elsewhere]")
@@ -561,6 +568,8 @@ def test_account_session_picker(refresh_dashboard, monkeypatch, choice):
             assert app.return_value == ("launch", "bob", ["resume", "abc"])
         elif choice == "archive":
             assert app.return_value == ("restore_and_launch", "bob", ["resume", "def"])
+        elif choice == "older":
+            assert app.return_value == ("launch", "bob", ["resume", "old"])
         else:
             assert app.return_value == ("launch", "bob", [])
 

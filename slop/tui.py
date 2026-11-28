@@ -16,6 +16,7 @@ from textual.screen import ModalScreen, Screen
 from textual.strip import Strip
 from textual.worker import Worker
 from textual.widgets import Footer, Header, Input, Label, ListItem, ListView, OptionList, Static
+from textual.widgets.option_list import Option
 
 from slop.config import Config, ensure as ensure_config
 from slop.quota import Quota, Window, banked_resets_label, iter_quotas, until_label
@@ -953,6 +954,7 @@ class SessionPicker(ModalScreen):
     BINDINGS = [
         Binding("escape", "back", "Back", priority=True),
         Binding("n", "new", "New session", priority=True),
+        Binding("a", "all_dates", "All dates", priority=True),
     ]
     DEFAULT_CSS = """
     SessionPicker { align: center middle; }
@@ -974,6 +976,7 @@ class SessionPicker(ModalScreen):
         self.bucket = bucket
         self.cwd = Path.cwd()
         self._sessions: list[Session] = []
+        self._all_dates = False
 
     def compose(self) -> ComposeResult:
         with Vertical(id="session-dialog"):
@@ -987,19 +990,39 @@ class SessionPicker(ModalScreen):
         self.query_one(OptionList).focus()
         self.load_sessions()
 
-    @work
+    def action_all_dates(self) -> None:
+        if not self._all_dates:
+            self._all_dates = True
+            self.load_sessions()
+
+    @work(exclusive=True)
     async def load_sessions(self) -> None:
         status = self.query_one("#session-status", Static)
-        try:
-            self._sessions = await asyncio.to_thread(list_sessions, self.cwd)
-        except (RpcError, OSError) as exc:
-            status.update(Text(f"Could not load sessions. {exc}"))
-        else:
-            status.update(f"{len(self._sessions)} saved" if self._sessions
-                          else "No saved sessions in this folder.")
         options = self.query_one(OptionList)
-        labels = [Text("Start a new session")]
-        for session in self._sessions:
+        status.update("Loading all dates…" if self._all_dates else "Loading last 7 days…")
+        try:
+            sessions = await asyncio.to_thread(list_sessions, self.cwd, all_dates=self._all_dates)
+        except (RpcError, OSError) as exc:
+            self._all_dates = False
+            status.update(Text(f"Could not load sessions. {exc}   ·   a  Try all dates"))
+            if not options.option_count:
+                options.add_option(Text("Start a new session"))
+                options.highlighted = 0
+            return
+
+        if self._all_dates:
+            status.update(f"All dates · {len(sessions)} saved" if sessions else "No saved sessions in this folder.")
+        else:
+            status.update(f"Last 7 days · {len(sessions)} saved   ·   a  Show all dates")
+        cursor = options.highlighted
+        selected_id = options.get_option_at_index(cursor).id if cursor is not None else None
+        keep_new = cursor == 0 and bool(self._sessions)
+        self._sessions = sessions
+        labels = [Option(Text("Start a new session"))]
+        highlighted = 0 if keep_new or not sessions else 1
+        for index, session in enumerate(sessions, start=1):
+            if session.id == selected_id:
+                highlighted = index
             date_label = datetime.fromtimestamp(session.updated).strftime("%Y-%m-%d %H:%M")
             label = Text(no_wrap=True, overflow="ellipsis")
             if session.in_use:
@@ -1008,9 +1031,9 @@ class SessionPicker(ModalScreen):
             if session.archived:
                 label.append("[restore & resume] ", style="bold")
             label.append(session.title)
-            labels.append(label)
-        options.add_options(labels)
-        options.highlighted = 1 if self._sessions else 0
+            labels.append(Option(label, id=session.id))
+        options.clear_options().add_options(labels)
+        options.highlighted = highlighted
 
     def action_back(self) -> None:
         self.dismiss()
@@ -1019,10 +1042,11 @@ class SessionPicker(ModalScreen):
         self.app.exit(("launch", self.bucket, []))
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
-        if event.option_index == 0:
+        if event.option_id is None:
             self.action_new()
-        else:
-            session = self._sessions[event.option_index - 1]
+            return
+        session = next((s for s in self._sessions if s.id == event.option_id), None)
+        if session is not None:
             action = "restore_and_launch" if session.archived else "launch"
             self.app.exit((action, self.bucket, ["resume", session.id]))
 

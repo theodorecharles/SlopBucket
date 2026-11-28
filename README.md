@@ -6,8 +6,9 @@ TUI dashboard for multiple OpenAI Codex / ChatGPT accounts.
 curl -fsSL https://raw.githubusercontent.com/theodorecharles/SlopBucket/main/install.sh | bash && slop
 ```
 
-Choose an account with the arrow keys and press Enter. Slop lists saved sessions
-from every account in the current folder, newest first, and skips subagent sessions.
+Choose an account with the arrow keys and press Enter. Slop lists sessions updated
+in the last seven days across all accounts in the current folder, newest first.
+Press `a` in the session picker to load all dates. Both views skip subagent sessions.
 Move the `▶` with ↑ or ↓. Press Enter to resume the highlighted session, `n` to start a
 new session, or Esc to return to the accounts. Selecting an archived session
 restores it before resuming.
