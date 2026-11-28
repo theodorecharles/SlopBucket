@@ -169,6 +169,10 @@ def test_update_then_launch_preserves_selected_account_and_arguments(
         assert session_id == extra[1] and current_name() == "bob"
         events.append("restore")
 
+    def move(session_id):
+        assert session_id == extra[1]
+        events.append("transfer check")
+
     def launch(path, args):
         assert path == binary
         assert current_name() == "bob"
@@ -185,17 +189,18 @@ def test_update_then_launch_preserves_selected_account_and_arguments(
 
     monkeypatch.setattr(tui, "SlopApp", App)
     monkeypatch.setattr(cli, "restore_session", restore)
+    monkeypatch.setattr(cli, "move_session_here", move)
     monkeypatch.setattr(cli, "ensure_updated", update)
     monkeypatch.setattr(cli.os, "execvp", launch)
     if from_dashboard:
         cli.cmd_tui(SimpleNamespace())
-        expected = ["background check", "dashboard closed"]
+        expected = ["background check", "dashboard closed", "update", "transfer check"]
         if entry == "archived":
             expected.append("restore")
-        assert events == expected + ["update", "launch"]
+        assert events == expected + ["launch"]
     else:
         cli.cmd_launch(SimpleNamespace(name="bob", codex_args=extra))
-        assert events == ["update", "launch"]
+        assert events == ["update", "transfer check", "launch"]
 
 
 def test_auto_update_opt_out_skips_check_and_updater(monkeypatch):

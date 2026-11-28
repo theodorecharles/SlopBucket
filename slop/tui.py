@@ -6,12 +6,14 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
+from rich.segment import Segment
 from rich.text import Text
 from textual import work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
+from textual.strip import Strip
 from textual.worker import Worker
 from textual.widgets import Footer, Header, Input, Label, ListItem, ListView, OptionList, Static
 
@@ -936,6 +938,17 @@ class StatsScreen(Screen):
         self._render_body()
 
 
+class SessionList(OptionList):
+    def render_line(self, y: int) -> Strip:
+        line = super().render_line(y)
+        first = next(iter(line), None)
+        if (self.highlighted is not None and first and first.style
+                and first.style.meta.get("option") == self.highlighted):
+            # Use the row's left padding for a cursor visible even without color.
+            return Strip.join([Strip([Segment("▶ ", first.style)]), line.crop(2)])
+        return line
+
+
 class SessionPicker(ModalScreen):
     BINDINGS = [
         Binding("escape", "back", "Back", priority=True),
@@ -948,6 +961,11 @@ class SessionPicker(ModalScreen):
         background: #1c1c1c; border: tall #bb9af7;
     }
     #session-list { height: 1fr; }
+    #session-list > .option-list--option { padding: 0 0 0 2; }
+    #session-list > .option-list--option-highlighted,
+    #session-list:focus > .option-list--option-highlighted {
+        background: #bb9af7; color: #141414; text-style: bold;
+    }
     #session-location { color: #a9b1d6; margin-bottom: 1; }
     """
 
@@ -962,8 +980,8 @@ class SessionPicker(ModalScreen):
             yield Label(Text(f"Sessions · {self.bucket}", style="bold"))
             yield Label(Text(str(self.cwd)), id="session-location")
             yield Static("Loading sessions…", id="session-status")
-            yield OptionList(id="session-list")
-            yield Label("↑/↓  select     Enter  open     n  new session     Esc  back")
+            yield SessionList(id="session-list")
+            yield Label("↑/↓  move     Enter  open here     n  new session     Esc  back")
 
     def on_mount(self) -> None:
         self.query_one(OptionList).focus()
@@ -983,11 +1001,13 @@ class SessionPicker(ModalScreen):
         labels = [Text("Start a new session")]
         for session in self._sessions:
             date_label = datetime.fromtimestamp(session.updated).strftime("%Y-%m-%d %H:%M")
-            label = Text(f"{date_label}  {session.id[-8:]}  ", style=MUTED,
-                         no_wrap=True, overflow="ellipsis")
+            label = Text(no_wrap=True, overflow="ellipsis")
+            if session.in_use:
+                label.append("[open elsewhere] ", style="bold")
+            label.append(f"{date_label}  {session.id[-8:]}  ")
             if session.archived:
-                label.append("[restore & resume] ", style=ORANGE)
-            label.append(session.title, style=FG)
+                label.append("[restore & resume] ", style="bold")
+            label.append(session.title)
             labels.append(label)
         options.add_options(labels)
         options.highlighted = 1 if self._sessions else 0

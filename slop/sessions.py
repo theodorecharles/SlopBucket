@@ -6,6 +6,7 @@ from pathlib import Path
 
 from slop.rpc import CodexRPC, RpcError
 from slop.store import codex_home
+from slop.transfer import session_in_use
 
 
 @dataclass(frozen=True)
@@ -14,6 +15,7 @@ class Session:
     title: str
     updated: int
     archived: bool
+    in_use: bool = False
 
 
 def list_sessions(cwd: Path) -> list[Session]:
@@ -43,6 +45,7 @@ def list_sessions(cwd: Path) -> list[Session]:
                     title = thread.get("name") or thread.get("preview") or "Untitled session"
                     sessions.setdefault(session_id, Session(
                         session_id, " ".join(title.split()), thread["updatedAt"], archived,
+                        session_in_use(session_id),
                     ))
                 cursor = page.get("nextCursor")
                 if not cursor:

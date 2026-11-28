@@ -12,6 +12,7 @@ from slop.slop_update import SlopUpdateCheck, ensure_slop_updated, start_slop_ch
 from slop.config import config_path, ensure as ensure_config, launch_command, load, save
 from slop.quota import banked_resets_label, fetch_all, fetch_quota, until_label
 from slop.sessions import restore_session
+from slop.transfer import TransferCancelled, TransferError, move_session_here
 from slop.store import (
     StoreError,
     current_name,
@@ -258,6 +259,7 @@ def _exec_codex(
     extra: list[str] | None = None,
     *,
     selected_name: str | None = None,
+    restore_archived: bool = False,
     update_check: UpdateCheck | None = None,
     slop_update_check: SlopUpdateCheck | None = None,
 ) -> int:
@@ -275,7 +277,14 @@ def _exec_codex(
         binary = shutil.which(cmd[0])
         if binary is None:
             _die(f"cannot find {cmd[0]} after updating")
-    # Another Slop window may have switched accounts during restore or updates.
+    launch_args = extra[1:] if extra and extra[0] == "--" else extra
+    if launch_args and len(launch_args) == 2 and launch_args[0] == "resume":
+        move_session_here(launch_args[1])
+        if restore_archived:
+            if selected_name:
+                switch_to(selected_name)
+            restore_session(launch_args[1])
+    # Another Slop window may have switched accounts during transfer or updates.
     if selected_name:
         try:
             switch_to(selected_name)
@@ -298,7 +307,12 @@ def cmd_launch(args: argparse.Namespace) -> int:
         pass
     elif current_name() is None:
         _die("no active bucket")
-    return _exec_codex(args.codex_args, selected_name=args.name)
+    try:
+        return _exec_codex(args.codex_args, selected_name=args.name)
+    except TransferCancelled:
+        return 1
+    except TransferError as exc:
+        _die(str(exc))
 
 
 def cmd_tui(_args: argparse.Namespace) -> int:
@@ -321,12 +335,22 @@ def cmd_tui(_args: argparse.Namespace) -> int:
         if action in {"launch", "restore_and_launch"}:
             try:
                 switch_to(name)
-                if action == "restore_and_launch":
-                    restore_session(extra[1])
+                return _exec_codex(extra, selected_name=name, update_check=update_check,
+                                   slop_update_check=slop_update_check,
+                                   restore_archived=action == "restore_and_launch")
+            except TransferCancelled:
+                selected_name = name
+                continue
+            except TransferError as exc:
+                print(str(exc), file=sys.stderr, flush=True)
+                try:
+                    input("Press Enter to return to your accounts. ")
+                except (KeyboardInterrupt, EOFError):
+                    return 1
+                selected_name = name
+                continue
             except (StoreError, RpcError, OSError) as exc:
                 _die(str(exc))
-            return _exec_codex(extra, selected_name=name, update_check=update_check,
-                               slop_update_check=slop_update_check)
         if action not in {"reauth", "add"}:
             return 0
         # The previous app and its workers have shut down. Login owns the

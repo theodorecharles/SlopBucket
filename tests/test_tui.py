@@ -529,7 +529,7 @@ def test_account_session_picker(refresh_dashboard, monkeypatch, choice):
             raise RpcError("list failed")
         if choice == "empty":
             return []
-        return [Session("abc", "[first]", 4, False), Session("def", "second", 2, True)]
+        return [Session("abc", "[first]", 4, False, in_use=True), Session("def", "second", 2, True)]
 
     monkeypatch.setattr(tui, "list_sessions", load)
 
@@ -549,7 +549,13 @@ def test_account_session_picker(refresh_dashboard, monkeypatch, choice):
             if choice == "error":
                 assert "list failed" in str(picker.query_one("#session-status").render())
             if choice == "archive":
+                await pilot.press("down", "up")
+                assert options.render_line(1).text.startswith("▶ [open elsewhere]")
+                assert "[first]" in options.render_line(1).text
                 await pilot.press("down")
+                assert options.render_line(2).text.startswith("▶ ")
+                assert "second" in options.render_line(2).text
+                assert "▶" not in options.render_line(1).text
             await pilot.press("n" if choice == "new" else "enter")
         if choice == "resume":
             assert app.return_value == ("launch", "bob", ["resume", "abc"])

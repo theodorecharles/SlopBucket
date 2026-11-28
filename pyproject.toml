@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "slop"
-version = "0.2.9"
+version = "0.2.10"
 description = "TUI dashboard for multiple OpenAI Codex / ChatGPT accounts"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -12,6 +12,7 @@ license = "MIT"
 authors = [{ name = "Ted Charles" }]
 keywords = ["codex", "chatgpt", "tui"]
 dependencies = [
+  "psutil>=6",
   "textual>=3.0.0",
 ]
 

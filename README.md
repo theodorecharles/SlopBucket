@@ -8,9 +8,14 @@ curl -fsSL https://raw.githubusercontent.com/theodorecharles/SlopBucket/main/ins
 
 Choose an account with the arrow keys and press Enter. Slop lists saved sessions
 from every account in the current folder, newest first, and skips subagent sessions.
-Press Enter on a session to resume it with the selected account, `n` to start a
+Move the `▶` with ↑ or ↓. Press Enter to resume the highlighted session, `n` to start a
 new session, or Esc to return to the accounts. Selecting an archived session
 restores it before resuming.
+
+If the session is open in another local Codex terminal, select it and confirm
+**Move this conversation here?** with `y` and Enter. Slop closes the owning Codex
+process, waits for it to release the conversation, and resumes the same session
+under the account you chose.
 
 While the dashboard is open, usage, credits, and banked resets refresh automatically
 every 30 seconds. A slow refresh finishes before another begins.
