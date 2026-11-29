@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import calendar as _calendar
+import time
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -21,7 +22,7 @@ from textual.widgets.option_list import Option
 from slop.config import Config, ensure as ensure_config
 from slop.quota import Quota, Window, banked_resets_label, iter_quotas, until_label
 from slop.rpc import RpcError
-from slop.sessions import Session, list_sessions
+from slop.sessions import CACHE_MAX_AGE, Session, cached_sessions, list_sessions
 from slop.stats import Stats, collect_stats
 from slop.stats import fmt_tokens as _fmt_tokens_big
 from slop.theme import BLUE, FG, GREEN, GROK_NIGHT, GUTTER, MAGENTA, MUTED, ORANGE, RED, YELLOW
@@ -977,6 +978,8 @@ class SessionPicker(ModalScreen):
         self.cwd = Path.cwd()
         self._sessions: list[Session] = []
         self._all_dates = False
+        self._loading_sessions = False
+        self._next_session_refresh = 0.0
 
     def compose(self) -> ComposeResult:
         with Vertical(id="session-dialog"):
@@ -989,31 +992,62 @@ class SessionPicker(ModalScreen):
     def on_mount(self) -> None:
         self.query_one(OptionList).focus()
         self.load_sessions()
+        self.set_interval(2, self.poll_sessions)
+
+    def poll_sessions(self) -> None:
+        if self._loading_sessions:
+            return
+        cached = cached_sessions(self.cwd, all_dates=self._all_dates)
+        if cached is not None:
+            self._show_sessions(cached[0], saved_at=cached[1])
+        if time.monotonic() >= self._next_session_refresh:
+            self.load_sessions()
 
     def action_all_dates(self) -> None:
         if not self._all_dates:
             self._all_dates = True
-            self.load_sessions()
+            if not self._loading_sessions:
+                self.load_sessions()
 
     @work(exclusive=True)
     async def load_sessions(self) -> None:
+        self._loading_sessions = True
+        self._next_session_refresh = time.monotonic() + 30
         status = self.query_one("#session-status", Static)
         options = self.query_one(OptionList)
-        status.update("Loading all dates…" if self._all_dates else "Loading last 7 days…")
+        all_dates = self._all_dates
+        cached = cached_sessions(self.cwd, all_dates=all_dates)
+        if cached is not None:
+            self._show_sessions(cached[0], saved_at=cached[1])
+        elif not self._sessions:
+            status.update("Loading all dates…" if self._all_dates else "Loading last 7 days…")
         try:
-            sessions = await asyncio.to_thread(list_sessions, self.cwd, all_dates=self._all_dates)
+            sessions = await asyncio.to_thread(list_sessions, self.cwd, all_dates=all_dates)
+            if all_dates == self._all_dates:
+                self._show_sessions(sessions)
         except (RpcError, OSError) as exc:
-            self._all_dates = False
-            status.update(Text(f"Could not load sessions. {exc}   ·   a  Try all dates"))
+            prefix = "Showing saved sessions. " if self._sessions else "Could not load sessions. "
+            status.update(Text(f"{prefix}{exc}   ·   a  Try all dates"))
             if not options.option_count:
                 options.add_option(Text("Start a new session"))
                 options.highlighted = 0
-            return
+        finally:
+            self._loading_sessions = False
+            if all_dates != self._all_dates and self.is_mounted:
+                self.load_sessions()
 
+    def _show_sessions(self, sessions: list[Session], *, saved_at: float | None = None) -> None:
+        status = self.query_one("#session-status", Static)
+        options = self.query_one(OptionList)
         if self._all_dates:
-            status.update(f"All dates · {len(sessions)} saved" if sessions else "No saved sessions in this folder.")
+            label = f"All dates · {len(sessions)} saved" if sessions else "No saved sessions in this folder."
         else:
-            status.update(f"Last 7 days · {len(sessions)} saved   ·   a  Show all dates")
+            label = f"Last 7 days · {len(sessions)} saved   ·   a  Show all dates"
+        if saved_at is not None and time.time() - saved_at >= CACHE_MAX_AGE:
+            label += f"   ·   saved {max(1, int((time.time() - saved_at) / 60))}m ago"
+        status.update(label)
+        if sessions == self._sessions and options.option_count:
+            return
         cursor = options.highlighted
         selected_id = options.get_option_at_index(cursor).id if cursor is not None else None
         keep_new = cursor == 0 and bool(self._sessions)

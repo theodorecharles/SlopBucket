@@ -574,3 +574,53 @@ def test_account_session_picker(refresh_dashboard, monkeypatch, choice):
             assert app.return_value == ("launch", "bob", [])
 
     asyncio.run(scenario())
+
+
+def test_session_picker_displays_cache_and_accepts_input_during_slow_refresh(refresh_dashboard, monkeypatch):
+    import asyncio
+    import threading
+    import time
+    from slop import sessions
+    from slop.rpc import RpcError
+
+    tui, _ = refresh_dashboard
+    monkeypatch.setattr(tui, 'iter_quotas', lambda: iter(()))
+    now = int(time.time())
+    rows = [sessions.Session('a', 'cached first', now, False), sessions.Session('b', 'cached second', now-1, True)]
+    sessions._save_cache(sessions._cache_path(), {str(tui.Path.cwd()): rows})
+    release = threading.Event()
+    started = threading.Event()
+    def delayed(*args, **kwargs):
+        started.set()
+        assert release.wait(5)
+        raise RpcError('offline')
+    monkeypatch.setattr(tui, 'list_sessions', delayed)
+
+    async def scenario():
+        app = tui.SlopApp()
+        async with app.run_test() as pilot:
+            try:
+                await pilot.press('enter')
+                await wait_until(lambda: started.is_set())
+                picker = app.screen
+                options = picker.query_one(tui.OptionList)
+                assert options.option_count == 3
+                await pilot.press('down')
+                assert options.get_option_at_index(options.highlighted).id == 'b'
+                assert not release.is_set()
+            finally:
+                release.set()
+            await wait_until(lambda: not picker._loading_sessions)
+            assert 'Showing saved sessions' in str(picker.query_one('#session-status').render())
+            assert options.option_count == 3
+            assert options.get_option_at_index(options.highlighted).id == 'b'
+            # A service publication updates the open picker without moving its cursor.
+            sessions._save_cache(sessions._cache_path(), {str(tui.Path.cwd()): [
+                sessions.Session('c', 'newest', now+1, False), *rows,
+            ]})
+            picker.poll_sessions()
+            assert options.option_count == 4
+            assert options.get_option_at_index(options.highlighted).id == 'b'
+            await pilot.press('enter')
+        assert app.return_value[2] == ['resume', 'b']
+    asyncio.run(scenario())

@@ -112,6 +112,7 @@ def test_profile_lock_times_out(bucket):
 
 
 def test_one_bad_bucket_does_not_stop_service(bucket, monkeypatch, capsys):
+    monkeypatch.setattr(refresh, "refresh_sessions_once", lambda: True)
     monkeypatch.setattr(refresh, "list_names", lambda: ["bad", "good"])
     monkeypatch.setattr(refresh, "refresh_profile", lambda n, **kw: dict(name=n, state="retry" if n=="bad" else "fresh"))
     assert refresh.run_service(once=True) == 1
@@ -121,3 +122,47 @@ def test_one_bad_bucket_does_not_stop_service(bucket, monkeypatch, capsys):
 def test_api_keys_are_not_refreshed(bucket, monkeypatch):
     bucket.write_text(json.dumps({"auth_mode": "apikey", "OPENAI_API_KEY": "fake"}))
     assert refresh.refresh_profile("test")["state"] == "skipped"
+
+
+def test_session_refresh_continues_while_oauth_is_slow(monkeypatch):
+    import signal
+    import threading
+    from slop import sessions
+    handlers = {}
+    release = threading.Event()
+    oauth_started = threading.Event()
+    cache_updated_twice = threading.Event()
+    calls = []
+    monkeypatch.setattr(refresh.signal, 'signal', lambda sig, fn: handlers.setdefault(sig, fn))
+    monkeypatch.setattr(sessions, 'SESSION_REFRESH_INTERVAL', 0.01)
+    monkeypatch.setattr(refresh, 'list_names', lambda: ['slow'])
+    def renew(*args, **kwargs):
+        oauth_started.set()
+        assert release.wait(5)
+        handlers[signal.SIGTERM]()
+        return dict(name='slow', state='fresh')
+    def update(**kwargs):
+        calls.append(None)
+        if len(calls) >= 2:
+            cache_updated_twice.set()
+        return 1
+    monkeypatch.setattr(refresh, 'refresh_profile', renew)
+    monkeypatch.setattr(sessions, 'refresh_session_cache', update)
+    worker = threading.Thread(target=refresh.run_service)
+    worker.start()
+    try:
+        assert oauth_started.wait(5)
+        assert cache_updated_twice.wait(5)
+    finally:
+        release.set()
+        worker.join(5)
+    assert not worker.is_alive()
+
+
+def test_session_cache_failure_does_not_skip_token_renewal(monkeypatch):
+    calls = []
+    monkeypatch.setattr(refresh, 'refresh_sessions_once', lambda: False)
+    monkeypatch.setattr(refresh, 'list_names', lambda: ['good'])
+    monkeypatch.setattr(refresh, 'refresh_profile', lambda n, **kw: calls.append(n) or dict(name=n, state='fresh'))
+    assert refresh.run_service(once=True) == 1
+    assert calls == ['good']

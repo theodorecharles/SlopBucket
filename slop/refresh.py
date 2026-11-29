@@ -170,14 +170,40 @@ def refresh_profile(name: str, *, force: bool = False) -> dict:
         return dict(name=name, state="retry", message="Cannot read or update saved credentials")
 
 
+def refresh_sessions_once(*, stop=None) -> bool:
+    from slop.sessions import refresh_session_cache
+    try:
+        count = refresh_session_cache(stop=stop)
+        print(json.dumps({"state": "sessions_updated", "count": count}), flush=True)
+        return True
+    except Exception:
+        # Preserve the last complete snapshot and never log session titles.
+        print(json.dumps({"state": "sessions_retry", "message": "Could not update session list; will retry"}), flush=True)
+        return False
+
+
+def _session_cache_loop(stop: threading.Event) -> None:
+    from slop.sessions import SESSION_REFRESH_INTERVAL
+    while not stop.is_set():
+        refresh_sessions_once(stop=stop)
+        stop.wait(SESSION_REFRESH_INTERVAL)
+
+
 def run_service(*, interval: float = CHECK_INTERVAL, once: bool = False, force: bool = False) -> int:
     stop = threading.Event()
     def shutdown(*_):
         stop.set()
     previous = {}
+    session_worker = None
     if not once:
         for sig in (signal.SIGINT, signal.SIGTERM):
             previous[sig] = signal.signal(sig, shutdown)
+    if once:
+        sessions_ok = refresh_sessions_once()
+    else:
+        session_worker = threading.Thread(target=_session_cache_loop, args=(stop,), daemon=True,
+                                          name="slop-session-cache")
+        session_worker.start()
     try:
         while not stop.is_set():
             failed = False
@@ -188,9 +214,12 @@ def run_service(*, interval: float = CHECK_INTERVAL, once: bool = False, force: 
                 failed |= result["state"] in {"retry", "reauth_required"}
                 print(json.dumps({"time": datetime.now(timezone.utc).isoformat(), **result}), flush=True)
             if once:
-                return int(failed)
+                return int(failed or not sessions_ok)
             stop.wait(interval)
     finally:
+        stop.set()
+        if session_worker is not None:
+            session_worker.join()
         for sig, handler in previous.items():
             signal.signal(sig, handler)
     return 0

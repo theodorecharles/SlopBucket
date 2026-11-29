@@ -8,7 +8,17 @@ curl -fsSL https://raw.githubusercontent.com/theodorecharles/SlopBucket/main/ins
 
 Choose an account with the arrow keys and press Enter. Slop lists sessions updated
 in the last seven days across all accounts in the current folder, newest first.
-Press `a` in the session picker to load all dates. Both views skip subagent sessions.
+The renewal service keeps a local snapshot of recent sessions for every folder,
+updated every 30 seconds independently of token renewal. Opening the picker reads
+that snapshot immediately, without starting Codex or making a network request.
+The open picker picks up saved changes every two seconds and keeps your selection.
+If the service is stopped, it shows the last saved list while refreshing in the
+background; a failed refresh leaves the saved list available. A first run without
+a snapshot fetches and saves the list. Snapshots are private files under
+`$CODEX_HOME/.slop-sessions` (normally `~/.codex/.slop-sessions`).
+
+Press `a` in the session picker to load all dates. This broader history is fetched
+on demand and cached separately. Both views skip subagent sessions.
 Move the `▶` with ↑ or ↓. Press Enter to resume the highlighted session, `n` to start a
 new session, or Esc to return to the accounts. Selecting an archived session
 restores it before resuming.
@@ -100,8 +110,9 @@ pm2 logs slop-token-refresh
 ```
 
 Configure `pm2 startup` once per server if PM2 does not already start at boot.
-The service checks all saved buckets every five minutes. It asks Codex to renew
-tokens at least daily, or when an access token has less than an hour remaining.
+The service checks all saved buckets every five minutes and maintains the recent
+session list every 30 seconds. `slop refresh-tokens --once` updates both once.
+It asks Codex to renew tokens at least daily, or when an access token has less than an hour remaining.
 It saves rotated credentials, retries temporary failures, and leaves the active
 bucket selected. Usage checks also renew due accounts. No model requests are made.
 
