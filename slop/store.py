@@ -5,6 +5,7 @@ from datetime import datetime
 import json
 import os
 import re
+import stat
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -106,11 +107,7 @@ def jwt_payload(token: str) -> dict:
         return {}
 
 
-def identity_from_auth(path: Path) -> Identity:
-    try:
-        data = json.loads(path.read_text())
-    except Exception:
-        return Identity()
+def _identity_from_data(data: object) -> Identity:
     tokens = data.get("tokens") if isinstance(data, dict) else None
     if not isinstance(tokens, dict):
         return Identity()
@@ -140,6 +137,14 @@ def identity_from_auth(path: Path) -> Identity:
         account_id=str(account_id) if account_id else None,
         user_id=str(user_id) if user_id else None,
     )
+
+
+def identity_from_auth(path: Path) -> Identity:
+    try:
+        data = json.loads(path.read_text())
+    except Exception:
+        return Identity()
+    return _identity_from_data(data)
 
 
 def suggest_name(ident: Identity) -> str:
@@ -218,11 +223,21 @@ def unmanaged_auth_exists() -> bool:
     return path.is_file() and not path.is_symlink()
 
 
-def _auth_timestamp(path: Path) -> float | None:
-    try:
-        data = json.loads(path.read_text())
-    except Exception:
+def _valid_chatgpt_auth(data: object) -> dict | None:
+    if not isinstance(data, dict) or data.get("auth_mode") not in (None, "chatgpt"):
         return None
+    tokens = data.get("tokens")
+    if not isinstance(tokens, dict):
+        return None
+    if not all(
+        isinstance(tokens.get(key), str) and tokens[key]
+        for key in ("access_token", "refresh_token", "id_token")
+    ):
+        return None
+    return data
+
+
+def _auth_timestamp_from_data(data: object) -> float | None:
     if not isinstance(data, dict):
         return None
     last = data.get("last_refresh")
@@ -235,11 +250,32 @@ def _auth_timestamp(path: Path) -> float | None:
             pass
     tokens = data.get("tokens")
     if isinstance(tokens, dict):
-        for key in ("access_token", "id_token"):
+        iats = []
+        for key in ("id_token", "access_token"):
             iat = jwt_payload(str(tokens.get(key) or "")).get("iat")
             if isinstance(iat, (int, float)):
-                return float(iat)
+                iats.append(float(iat))
+        if iats:
+            return max(iats)
     return None
+
+
+def _auth_timestamp(path: Path) -> float | None:
+    try:
+        data = json.loads(path.read_text())
+    except Exception:
+        return None
+    return _auth_timestamp_from_data(data)
+
+
+def _file_sig(path: Path) -> tuple[int, int, int, int] | None:
+    try:
+        st = path.lstat()
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    return (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
 
 
 def same_account(a: Identity, b: Identity) -> bool:
@@ -255,6 +291,14 @@ def same_account(a: Identity, b: Identity) -> bool:
     if (a.account_id or b.account_id) and a.account_id != b.account_id:
         return False
     return True
+
+
+def _matching_bucket(ident: Identity) -> str | None:
+    matches = [
+        name for name in list_names()
+        if same_account(ident, identity_from_auth(profile_path(name)))
+    ]
+    return matches[0] if len(matches) == 1 else None
 
 
 def matching_profile(path: Path) -> Profile | None:
@@ -273,6 +317,70 @@ def is_newer_auth(candidate: Path, existing: Path) -> bool:
     return cand_ts > exist_ts
 
 
+def reconcile_unmanaged() -> tuple[str, bool] | None:
+    """Sync a regular auth.json back into its unique matching bucket and relink it.
+
+    Returns (bucket_name, updated_bucket) when reconciled, or None when auth.json
+    is already managed, missing, unreadable, invalid, or does not uniquely match
+    an existing bucket (so callers keep refusing to overwrite unknown logins).
+    """
+    from slop.refresh import atomic_write, profile_lock
+    from slop.rpc import RpcError
+
+    active = auth_path()
+    if not unmanaged_auth_exists():
+        return None
+    try:
+        src_data = _valid_chatgpt_auth(json.loads(active.read_bytes()))
+    except (OSError, ValueError):
+        return None
+    if src_data is None:
+        return None
+    match = _matching_bucket(_identity_from_data(src_data))
+    if match is None:
+        return None
+    try:
+        with profile_lock(match) as dest:
+            if not unmanaged_auth_exists():
+                return None
+            cur_sig = _file_sig(active)
+            if cur_sig is None:
+                return None
+            try:
+                raw = active.read_bytes()
+                src_data = _valid_chatgpt_auth(json.loads(raw))
+            except (OSError, ValueError):
+                return None
+            if src_data is None or _matching_bucket(_identity_from_data(src_data)) != match:
+                return None
+            if not dest.is_file():
+                return None
+            try:
+                dest_data = _valid_chatgpt_auth(json.loads(dest.read_text()))
+            except (OSError, ValueError):
+                dest_data = None
+            if dest_data is None:
+                should_update = True
+            else:
+                src_ts = _auth_timestamp_from_data(src_data)
+                dst_ts = _auth_timestamp_from_data(dest_data)
+                should_update = src_ts is not None and (dst_ts is None or src_ts > dst_ts)
+            if _file_sig(active) != cur_sig:
+                raise StoreError(
+                    f"{active} changed while syncing into bucket {match!r}; please retry"
+                )
+            if should_update:
+                atomic_write(dest, raw)
+            if _file_sig(active) != cur_sig:
+                raise StoreError(
+                    f"{active} changed while syncing into bucket {match!r}; please retry"
+                )
+            _atomic_symlink(f"auth.d/{match}.json", active)
+            return (match, should_update)
+    except RpcError as exc:
+        raise StoreError(f"could not sync {active} into bucket {match!r}: {exc}") from exc
+
+
 def _atomic_symlink(rel_target: str, dest: Path) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_name(f".{dest.name}.{os.getpid()}.{time.time_ns()}.tmp")
@@ -286,19 +394,20 @@ def switch_to(name: str, *, replace_unmanaged: bool = False) -> None:
         raise StoreError(f"no bucket named {name!r}")
     active = auth_path()
     if active.exists() and not active.is_symlink() and not replace_unmanaged:
-        match = matching_profile(active)
-        if match:
-            hint = (
-                f"run `slop save {match.name} --force` to keep it"
-                if is_newer_auth(active, match.path)
-                else f"move or back it up, then run `slop use {match.name}` (or reopen `slop` to relink)"
-            )
+        if reconcile_unmanaged() is None:
+            match = matching_profile(active)
+            if match:
+                hint = (
+                    f"run `slop save {match.name} --force` to keep it"
+                    if is_newer_auth(active, match.path)
+                    else f"move or back it up, then run `slop use {match.name}` (or reopen `slop` to relink)"
+                )
+                raise StoreError(
+                    f"{active} is an unmanaged regular file matching bucket {match.name!r}; {hint}"
+                )
             raise StoreError(
-                f"{active} is an unmanaged regular file matching bucket {match.name!r}; {hint}"
+                f"{active} is an unmanaged regular file; save it as a bucket first so it is not overwritten"
             )
-        raise StoreError(
-            f"{active} is an unmanaged regular file; save it as a bucket first so it is not overwritten"
-        )
     _atomic_symlink(f"auth.d/{name}.json", active)
 
 
