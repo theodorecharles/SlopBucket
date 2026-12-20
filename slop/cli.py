@@ -349,7 +349,15 @@ def cmd_tui(_args: argparse.Namespace) -> int:
                     return 1
                 selected_name = name
                 continue
-            except (StoreError, RpcError, OSError) as exc:
+            except StoreError as exc:
+                print(f"\nslop: {exc}", file=sys.stderr, flush=True)
+                try:
+                    input("Press Enter to return to your buckets. ")
+                except (KeyboardInterrupt, EOFError):
+                    return 1
+                selected_name = name
+                continue
+            except (RpcError, OSError) as exc:
                 _die(str(exc))
         if action not in {"reauth", "add"}:
             return 0

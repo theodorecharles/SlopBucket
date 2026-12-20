@@ -31,8 +31,11 @@ from slop.store import (
     current_name,
     ensure_file_store,
     identity_from_auth,
+    is_newer_auth,
     auth_path,
     list_profiles,
+    matching_profile,
+    relink_unmanaged_to,
     remove,
     rename,
     save_current,
@@ -1214,18 +1217,53 @@ class SlopApp(App[tuple[str, str, list[str]] | None]):
 
     async def _boot(self) -> None:
         if unmanaged_auth_exists():
-            ident = identity_from_auth(auth_path())
-            suggested = suggest_name(ident)
-            title = "Name this existing Codex login"
-            if ident.email:
-                title = f"Found {ident.email}. Name this bucket"
-            name = await self.push_screen_wait(NameModal(title, default=suggested))
-            if name:
-                try:
-                    save_current(name)
-                    self.notify(f"saved {name}")
-                except StoreError as exc:
-                    self.notify(str(exc), severity="error")
+            active = auth_path()
+            match = matching_profile(active)
+            if match is not None:
+                if is_newer_auth(active, match.path):
+                    ok = await self.push_screen_wait(
+                        ConfirmModal(
+                            f"Found newer unmanaged credentials for {match.name}. "
+                            f"Update {match.name} and relink auth.json?",
+                            "update",
+                        )
+                    )
+                    if ok:
+                        try:
+                            save_current(match.name, overwrite=True)
+                            self.notify(f"updated and relinked {match.name}")
+                        except StoreError as exc:
+                            self.notify(str(exc), severity="error")
+                else:
+                    ok = await self.push_screen_wait(
+                        ConfirmModal(
+                            f"{active} is a standalone copy of {match.name} "
+                            f"(saved bucket is newer or identical). Back it up and relink auth.json?",
+                            "relink",
+                        )
+                    )
+                    if ok:
+                        try:
+                            backup = relink_unmanaged_to(match.name)
+                            note = f"relinked {match.name}"
+                            if backup is not None:
+                                note += f" (backup: {backup.name})"
+                            self.notify(note)
+                        except StoreError as exc:
+                            self.notify(str(exc), severity="error")
+            else:
+                ident = identity_from_auth(active)
+                suggested = suggest_name(ident)
+                title = "Name this existing Codex login"
+                if ident.email:
+                    title = f"Found {ident.email}. Name this bucket"
+                name = await self.push_screen_wait(NameModal(title, default=suggested))
+                if name:
+                    try:
+                        save_current(name)
+                        self.notify(f"saved {name}")
+                    except StoreError as exc:
+                        self.notify(str(exc), severity="error")
         self.reload()
         self.action_refresh()
         self.set_interval(QUOTA_REFRESH_INTERVAL, self.action_refresh)

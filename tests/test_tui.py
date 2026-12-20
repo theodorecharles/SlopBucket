@@ -624,3 +624,52 @@ def test_session_picker_displays_cache_and_accepts_input_during_slow_refresh(ref
             await pilot.press('enter')
         assert app.return_value[2] == ['resume', 'b']
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("case", ["stale_match", "newer_match", "unknown"])
+def test_boot_handles_unmanaged_auth_file(tmp_path, monkeypatch, case):
+    import asyncio
+    import json
+    from slop import tui
+    from slop.store import current_name
+    from test_store import _auth
+
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setenv("SLOP_CONFIG", str(tmp_path / "slop.toml"))
+    monkeypatch.setattr(tui, "iter_quotas", lambda: iter(()))
+    auth_d = tmp_path / "auth.d"
+    auth_d.mkdir()
+    saved = _auth("me@example.com", user_id="u1", account_id="a1")
+    saved["last_refresh"] = "2026-12-20T00:00:00Z"
+    (auth_d / "me.json").write_text(json.dumps(saved))
+
+    active = tmp_path / "auth.json"
+    if case == "stale_match":
+        unmanaged = _auth("me@example.com", user_id="u1", account_id="a1")
+        unmanaged["last_refresh"] = "2026-12-16T00:00:00Z"
+    elif case == "newer_match":
+        unmanaged = _auth("me@example.com", user_id="u1", account_id="a1")
+        unmanaged["last_refresh"] = "2026-12-21T00:00:00Z"
+    else:
+        unmanaged = _auth("new@example.com", user_id="u2", account_id="a2")
+    active.write_text(json.dumps(unmanaged))
+
+    async def scenario():
+        app = tui.SlopApp()
+        async with app.run_test() as pilot:
+            await wait_until(lambda: app._modal_open())
+            if case in {"stale_match", "newer_match"}:
+                assert isinstance(app.screen, tui.ConfirmModal)
+                await pilot.press("enter")
+                await wait_until(lambda: active.is_symlink())
+                assert current_name() == "me"
+                expected = saved if case == "stale_match" else unmanaged
+                assert json.loads((auth_d / "me.json").read_text()) == expected
+                if case == "stale_match":
+                    backups = list(tmp_path.glob("auth.json.unmanaged-*.bak"))
+                    assert len(backups) == 1
+            else:
+                assert isinstance(app.screen, tui.NameModal)
+                await pilot.press("escape")
+
+    asyncio.run(scenario())
