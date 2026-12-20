@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+from datetime import datetime
 import json
 import os
 import re
@@ -217,6 +218,61 @@ def unmanaged_auth_exists() -> bool:
     return path.is_file() and not path.is_symlink()
 
 
+def _auth_timestamp(path: Path) -> float | None:
+    try:
+        data = json.loads(path.read_text())
+    except Exception:
+        return None
+    if not isinstance(data, dict):
+        return None
+    last = data.get("last_refresh")
+    if isinstance(last, str):
+        try:
+            dt = datetime.fromisoformat(last.replace("Z", "+00:00"))
+            if dt.tzinfo is not None:
+                return dt.timestamp()
+        except ValueError:
+            pass
+    tokens = data.get("tokens")
+    if isinstance(tokens, dict):
+        for key in ("access_token", "id_token"):
+            iat = jwt_payload(str(tokens.get(key) or "")).get("iat")
+            if isinstance(iat, (int, float)):
+                return float(iat)
+    return None
+
+
+def same_account(a: Identity, b: Identity) -> bool:
+    """Return True when two identities represent the same ChatGPT user/workspace."""
+    if a.user_id and b.user_id:
+        if a.user_id != b.user_id:
+            return False
+    elif a.email and b.email:
+        if a.email.lower() != b.email.lower():
+            return False
+    else:
+        return False
+    if (a.account_id or b.account_id) and a.account_id != b.account_id:
+        return False
+    return True
+
+
+def matching_profile(path: Path) -> Profile | None:
+    """Return the sole saved bucket matching the credentials at path, if unambiguous."""
+    ident = identity_from_auth(path)
+    matches = [p for p in list_profiles() if same_account(ident, p.identity)]
+    return matches[0] if len(matches) == 1 else None
+
+
+def is_newer_auth(candidate: Path, existing: Path) -> bool:
+    """Return True only when candidate has a strictly newer parseable timestamp."""
+    cand_ts = _auth_timestamp(candidate)
+    exist_ts = _auth_timestamp(existing)
+    if cand_ts is None or exist_ts is None:
+        return False
+    return cand_ts > exist_ts
+
+
 def _atomic_symlink(rel_target: str, dest: Path) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_name(f".{dest.name}.{os.getpid()}.{time.time_ns()}.tmp")
@@ -230,10 +286,41 @@ def switch_to(name: str, *, replace_unmanaged: bool = False) -> None:
         raise StoreError(f"no bucket named {name!r}")
     active = auth_path()
     if active.exists() and not active.is_symlink() and not replace_unmanaged:
+        match = matching_profile(active)
+        if match:
+            hint = (
+                f"run `slop save {match.name} --force` to keep it"
+                if is_newer_auth(active, match.path)
+                else f"move or back it up, then run `slop use {match.name}` (or reopen `slop` to relink)"
+            )
+            raise StoreError(
+                f"{active} is an unmanaged regular file matching bucket {match.name!r}; {hint}"
+            )
         raise StoreError(
             f"{active} is an unmanaged regular file; save it as a bucket first so it is not overwritten"
         )
     _atomic_symlink(f"auth.d/{name}.json", active)
+
+
+def relink_unmanaged_to(name: str) -> Path | None:
+    """Back up an unmanaged auth.json (if bytes differ) and symlink it to bucket name."""
+    from slop.refresh import atomic_write, profile_lock
+
+    with profile_lock(name):
+        dest = profile_path(name)
+        if not dest.is_file():
+            raise StoreError(f"no bucket named {name!r}")
+        active = auth_path()
+        if not unmanaged_auth_exists():
+            raise StoreError("current auth.json is already managed or missing")
+        raw = active.read_bytes()
+        backup: Path | None = None
+        if raw != dest.read_bytes():
+            backup = active.with_name(f"{active.name}.unmanaged-{time.time_ns()}.bak")
+            atomic_write(backup, raw)
+            backup.chmod(0o600)
+        switch_to(name, replace_unmanaged=True)
+        return backup
 
 
 def _write_profile_bytes(name: str, data: bytes) -> Path:

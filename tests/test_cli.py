@@ -241,3 +241,30 @@ def test_auto_update_slop_config_can_be_disabled_and_enabled(monkeypatch):
     assert not load().launch.auto_update_slop
     cli.cmd_config(SimpleNamespace(set=("auto_update_slop", "true")))
     assert load().launch.auto_update_slop
+
+
+def test_store_error_on_launch_returns_to_dashboard(monkeypatch, capsys):
+    from slop.store import StoreError
+
+    opened = []
+
+    class App:
+        def __init__(self, **kwargs):
+            opened.append(kwargs)
+
+        def run(self):
+            return ("launch", "allie2", []) if len(opened) == 1 else None
+
+    def blocked(name):
+        raise StoreError("auth.json is an unmanaged regular file matching bucket 'me'")
+
+    seen = []
+    monkeypatch.setattr(tui, "SlopApp", App)
+    monkeypatch.setattr(cli, "ensure_file_store", lambda: None)
+    monkeypatch.setattr(cli, "switch_to", blocked)
+    monkeypatch.setattr("builtins.input", lambda prompt: seen.append(prompt) or "")
+    assert cli.cmd_tui(SimpleNamespace()) == 0
+    assert len(seen) == 1
+    assert "matching bucket 'me'" in capsys.readouterr().err
+    assert len(opened) == 2
+    assert opened[1]["selected_name"] == "allie2"
