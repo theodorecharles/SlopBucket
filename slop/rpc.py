@@ -24,8 +24,10 @@ def login_required(message: str) -> bool:
     return any(part in message for part in (
         "refresh_token_expired", "refresh_token_reused", "refresh_token_invalidated",
         "invalid_grant", "refresh token has expired", "refresh token has already been used",
-        "refresh token has been revoked", "refresh token is invalid", "please sign in again",
-        "please log in again", "not logged in", "authentication required",
+        "refresh token has been revoked", "refresh token was revoked",
+        "refresh token is invalid", "please sign in again",
+        "please log in again", "please log out and sign in again",
+        "not logged in", "authentication required",
         "unauthorized", "401 unauthorized",
     ))
 

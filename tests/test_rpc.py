@@ -49,7 +49,12 @@ print(json.dumps({'id':r['id'],'error':{'message':'refresh_token_reused SECRET_T
     assert "SECRET_TOKEN" not in str(caught.value)
 
 
-@pytest.mark.parametrize("diagnostic,reauth", [("refresh_token_expired SECRET", True), ("connection timeout SECRET", False)])
+@pytest.mark.parametrize("diagnostic,reauth", [
+    ("refresh_token_expired SECRET", True),
+    ("Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again. SECRET", True),
+    ("Please log out and sign in again. SECRET", True),
+    ("connection timeout SECRET", False),
+])
 def test_null_account_classifies_diagnostics_without_exposing_them(tmp_path, monkeypatch, diagnostic, reauth):
     fake_codex(tmp_path, monkeypatch, '''import json, sys
 for line in sys.stdin:

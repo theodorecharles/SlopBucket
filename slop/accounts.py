@@ -13,6 +13,7 @@ from slop.store import (
     current_name,
     ensure_file_store,
     list_names,
+    reconcile_unmanaged,
     save_current,
     switch_to,
     unmanaged_auth_exists,
@@ -117,7 +118,7 @@ def add_account(name: str, *, device: bool = True) -> None:
     active = auth_path()
     restore_rel: str | None = None
     if active.exists() or active.is_symlink():
-        if unmanaged_auth_exists():
+        if unmanaged_auth_exists() and reconcile_unmanaged() is None:
             raise AddError(
                 "current auth.json is unmanaged; save it as a bucket before adding another"
             )

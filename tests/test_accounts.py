@@ -90,3 +90,26 @@ def test_reauth_rejects_different_user_or_workspace_even_with_matching_email(
     with pytest.raises(accounts.AddError):
         accounts.reauthorize_account("ted")
     assert saved.read_bytes() == before
+
+
+def test_add_account_reconciles_matching_unmanaged_auth(tmp_path, monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setattr(accounts, "_codex_bin", lambda: "codex")
+    folder = tmp_path / "auth.d"
+    folder.mkdir()
+    old_ted = _auth("ted@example.com", user_id="u-ted", account_id="a-ted")
+    old_ted["last_refresh"] = "2026-12-19T00:00:00Z"
+    new_ted = _auth("ted@example.com", user_id="u-ted", account_id="a-ted")
+    new_ted["last_refresh"] = "2026-12-20T00:00:00Z"
+    new_ted["tokens"]["refresh_token"] = "fresh-ted"
+    (folder / "ted.json").write_text(json.dumps(old_ted))
+    (tmp_path / "auth.json").write_text(json.dumps(new_ted))
+
+    def login(cmd, check):
+        (tmp_path / "auth.json").write_text(json.dumps(_auth("bob@example.com", user_id="u-bob", account_id="a-bob")))
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(accounts.subprocess, "run", login)
+    accounts.add_account("bob")
+    assert json.loads((folder / "ted.json").read_text()) == new_ted
+    assert current_name() == "bob"
